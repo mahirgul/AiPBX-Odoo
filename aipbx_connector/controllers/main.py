@@ -31,18 +31,17 @@ class _ClosingStream:
 
 class AipbxController(http.Controller):
 
-    @http.route("/aipbx/webhook/<string:connection_uuid>", type="http", auth="none", methods=["POST"], csrf=False, save_session=False, readonly=False)
-    def webhook(self, connection_uuid, **_kw):
-        """The PBX's signed deliveries. 2xx only once the event is stored; a repeat is 2xx too."""
+    def _verified_request(self, connection_uuid):
+        """Validates DB context, body size cap, ready connection, and HMAC signature."""
         if not request.db:
-            return request.make_response("not found", status=404)
+            return None, None, None, None, request.make_response("not found", status=404)
         cl = request.httprequest.content_length
         if cl is not None and cl > MAX_BODY:
-            return request.make_response("too large", status=413)
+            return None, None, None, None, request.make_response("too large", status=413)
         # Odoo's request object has no stream; the length was checked above (and is again).
         body = request.httprequest.get_data()
         if len(body) > MAX_BODY:
-            return request.make_response("too large", status=413)
+            return None, None, None, None, request.make_response("too large", status=413)
         # No session here: the work is done as the system user (chatter, activities need a user).
         env = request.env(user=SUPERUSER_ID, su=True)
         conn = env["aipbx.connection"].search([("connection_uuid", "=", connection_uuid), ("state", "=", "ready")], limit=1)
@@ -50,7 +49,15 @@ class AipbxController(http.Controller):
         if not conn or not tools.check_signature(conn._secret(), headers.get("X-AiPBX-Timestamp"), body,
                                                  headers.get("X-AiPBX-Signature-256", "")):
             # The same answer for an unknown connection and a bad signature.
-            return request.make_response("unauthorized", status=401)
+            return None, None, None, None, request.make_response("unauthorized", status=401)
+        return env, conn, body, headers, None
+
+    @http.route("/aipbx/webhook/<string:connection_uuid>", type="http", auth="none", methods=["POST"], csrf=False, save_session=False, readonly=False)
+    def webhook(self, connection_uuid, **_kw):
+        """The PBX's signed deliveries. 2xx only once the event is stored; a repeat is 2xx too."""
+        env, conn, body, headers, err = self._verified_request(connection_uuid)
+        if err is not None:
+            return err
         try:
             payload_text = body.decode("utf-8")
             envelope = json.loads(payload_text)
@@ -88,20 +95,9 @@ class AipbxController(http.Controller):
     @http.route("/aipbx/lookup/<string:connection_uuid>", type="http", auth="none", methods=["POST"], csrf=False, save_session=False, readonly=True)
     def lookup(self, connection_uuid, **_kw):
         """Signed on-demand caller lookup for large directories (no full contact sync needed)."""
-        if not request.db:
-            return request.make_response("not found", status=404)
-        cl = request.httprequest.content_length
-        if cl is not None and cl > MAX_BODY:
-            return request.make_response("too large", status=413)
-        body = request.httprequest.get_data()
-        if len(body) > MAX_BODY:
-            return request.make_response("too large", status=413)
-        env = request.env(user=SUPERUSER_ID, su=True)
-        conn = env["aipbx.connection"].search([("connection_uuid", "=", connection_uuid), ("state", "=", "ready")], limit=1)
-        headers = request.httprequest.headers
-        if not conn or not tools.check_signature(conn._secret(), headers.get("X-AiPBX-Timestamp"), body,
-                                                 headers.get("X-AiPBX-Signature-256", "")):
-            return request.make_response("unauthorized", status=401)
+        env, conn, body, _headers, err = self._verified_request(connection_uuid)
+        if err is not None:
+            return err
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
