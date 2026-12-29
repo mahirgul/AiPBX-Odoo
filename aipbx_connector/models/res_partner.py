@@ -32,9 +32,6 @@ class ResPartner(models.Model):
         ext = conn._originate(self.env.user, number)
         return conn._notify(_("Your phone (%s) rings now; pick it up to call %s.", ext.extension, number))
 
-    def action_aipbx_call_mobile(self):
-        return self.action_aipbx_call(self.mobile if "mobile" in self._fields else None)
-
     def action_aipbx_calls(self):
         self.ensure_one()
         action = self.env["ir.actions.act_window"]._for_xml_id("aipbx_connector.action_aipbx_call")
