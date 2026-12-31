@@ -1,14 +1,26 @@
 import json
+import socket
 import uuid
 from unittest.mock import patch
 
 from odoo.tests import TransactionCase, tagged
+
+_REAL_GETADDRINFO = socket.getaddrinfo
+
+
+def _fake_getaddrinfo(host, port, *args, **kwargs):
+    if host == "pbx.example.com":
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+    return _REAL_GETADDRINFO(host, port, *args, **kwargs)
 
 
 @tagged("post_install", "-at_install")
 class TestAipbxCrm(TransactionCase):
     def setUp(self):
         super().setUp()
+        dns_patch = patch("socket.getaddrinfo", side_effect=_fake_getaddrinfo)
+        dns_patch.start()
+        self.addCleanup(dns_patch.stop)
         self.conn = self.env["aipbx.connection"].create({"name": "PBX"})
         self.conn._apply_pack(json.dumps({"aipbx_connection": 1, "pbx_url": "https://pbx.example.com", "connection_id": str(uuid.uuid4()),
                                           "api_token": "apbx_t", "webhook_secret": "whsec_t"}))

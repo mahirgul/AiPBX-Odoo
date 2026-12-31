@@ -8,7 +8,7 @@ import uuid
 import requests
 
 from odoo import _, api, fields, models
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 
 from . import tools
 
@@ -61,12 +61,15 @@ def _validate_pbx_url(self, url):
         except OSError:
             pass
         try:
-            for info in socket.getaddrinfo(host, None):
-                resolved = info[4][0].split("%", 1)[0]
-                if _is_blocked_ip(ipaddress.ip_address(resolved)):
-                    raise UserError(_("The PBX address cannot resolve to a loopback or metadata IP."))
+            infos = socket.getaddrinfo(host, None)
         except OSError:
-            pass
+            raise ValidationError(_("The PBX address host could not be resolved."))
+        if not infos:
+            raise ValidationError(_("The PBX address host could not be resolved."))
+        for info in infos:
+            resolved = info[4][0].split("%", 1)[0]
+            if _is_blocked_ip(ipaddress.ip_address(resolved)):
+                raise UserError(_("The PBX address cannot resolve to a loopback or metadata IP."))
     else:
         if _is_blocked_ip(ip):
             raise UserError(_("The PBX address cannot target a loopback, link-local, or reserved IP."))

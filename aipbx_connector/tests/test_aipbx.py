@@ -2,17 +2,25 @@ import hashlib
 import hmac
 import json
 import os
+import socket
 import time
 import uuid
 from threading import Event
 from unittest.mock import patch
 
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 from odoo.tests import HttpCase, TransactionCase, tagged
 
 from ..models import tools
 
 SECRET = "whsec_test"
+_REAL_GETADDRINFO = socket.getaddrinfo
+
+
+def _fake_getaddrinfo(host, port, *args, **kwargs):
+    if host == "pbx.example.com":
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+    return _REAL_GETADDRINFO(host, port, *args, **kwargs)
 
 
 def pack(conn_uuid):
@@ -23,6 +31,9 @@ def pack(conn_uuid):
 
 class Common:
     def _setup(self):
+        dns_patch = patch("socket.getaddrinfo", side_effect=_fake_getaddrinfo)
+        dns_patch.start()
+        self.addCleanup(dns_patch.stop)
         self.uuid = str(uuid.uuid4())
         self.conn = self.env["aipbx.connection"].create({"name": "PBX"})
         self.conn._apply_pack(pack(self.uuid))
@@ -40,6 +51,12 @@ class Common:
 
 @tagged("post_install", "-at_install")
 class TestAipbxTools(TransactionCase):
+    def setUp(self):
+        super().setUp()
+        dns_patch = patch("socket.getaddrinfo", side_effect=_fake_getaddrinfo)
+        dns_patch.start()
+        self.addCleanup(dns_patch.stop)
+
     def test_numbers_match_in_any_spelling(self):
         for n in ("+90 532 111 22 33", "0532 111 22 33", "0090 5321112233", "5321112233"):
             self.assertEqual(tools.match_key(n), "5321112233", n)
@@ -199,6 +216,23 @@ class TestAipbxCalls(TransactionCase, Common):
             })
             with self.assertRaises(UserError, msg=bad_url):
                 self.conn._apply_pack(bad_pack)
+
+        # DNS resolution failure or empty result must fail closed (ValidationError).
+        dns_pack = json.dumps({
+            "aipbx_connection": 1, "pbx_url": "https://unresolvable.invalid", "connection_id": str(uuid.uuid4()),
+            "api_token": "t", "webhook_secret": "s",
+        })
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror("DNS lookup failed")):
+            with self.assertRaises(ValidationError):
+                self.conn._apply_pack(dns_pack)
+            with self.assertRaises(ValidationError):
+                self.conn._api("GET", "extensions")
+        with patch("socket.getaddrinfo", return_value=[]):
+            with self.assertRaises(ValidationError):
+                self.conn._apply_pack(dns_pack)
+        with patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]):
+            with self.assertRaises(UserError):
+                self.conn._apply_pack(dns_pack)
 
         # Multi-company isolation on extensions, events, _for_user(), and _pop_up().
         comp_b = self.env["res.company"].create({"name": "Company B"})
